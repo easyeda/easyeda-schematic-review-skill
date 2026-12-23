@@ -191,6 +191,39 @@ function isZeroOhmValue(value) {
   return /^(0+(\.0+)?|0R0+)(R|Ω|OHM)?$/.test(v);
 }
 
+/** Type-C 母座（而不是同样把引脚命名为 CC1/CC2 的控制器芯片）。 */
+function isCcReceptacle(comp, cc1, cc2) {
+  return !['ic', 'regulator'].includes(comp.category) ||
+    (/^A5$/i.test(cc1.number) && /^B5$/i.test(cc2.number));
+}
+
+/** 带 CC 脚的控制器（通常内置 Rp/Rd）挂在该网络上。 */
+function isCcControllerOn(comp, netName) {
+  return comp.dnp !== true && !['resistor', 'resistor_array', 'diode', 'tvs', 'capacitor', 'testpoint'].includes(comp.category) &&
+    comp.pins.some(p => p.net === netName && pinNameSegments(p.name).some(s => /(^|_)CC_?[12]$/i.test(s)));
+}
+
+/** CC 电阻阻值（欧姆），容许写法里带精度或 U+2126；认不出返回 null。 */
+function parseCcOhms(value) {
+  return parseResistance(String(value ?? '').replace(/\u2126/g, '').replace(/(±\s*)?\d+(\.\d+)?\s*%/g, ''));
+}
+
+/** USB Type-C R1.2 表 4-15：按上拉电压给出的 Rp [标称值, 容差]。 */
+const CC_RP_OHMS = [
+  { min: 4.75, max: 5.5, values: [[56000, 0.2], [22000, 0.05], [10000, 0.05]] },
+  { min: 3.135, max: 3.465, values: [[36000, 0.2], [12000, 0.05], [4700, 0.05]] },
+];
+
+/** CC 上拉电源的电压（+3V3、3.3V、VDD_5V、VBUS），认不出返回 null。 */
+function ccRailVoltage(net) {
+  if (/^VBUS/i.test(net)) return 5;
+  const m = String(net).match(/(?<![\d.])(\d+(?:\.\d+)?)V(\d*)/i);
+  if (!m) return null;
+  return Number(m[2] && !m[1].includes('.') ? `${m[1]}.${m[2]}` : m[1]);
+}
+
+const withinTolerance = (ohms, nominal, tolerance) => Math.abs(ohms / nominal - 1) <= tolerance + 1e-9;
+
 /** NC 候选引脚名：整词 NC/DNC/NO_CONNECT/RESERVED，或 `_NC`/`(NC)`/数字后缀（PRD §6.5 R002 边界）。 */
 function isNcPinName(name) {
   const n = String(name || '').trim().toUpperCase().replace(/[()]/g, '_').replace(/_+$/, '');
@@ -323,12 +356,12 @@ export function lintModel(model, options = {}) {
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R025', 'R026',
         'R027', 'R028', 'R029', 'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R044', 'R045', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R053', 'R054', 'R055', 'R056', 'R058', 'R060'])
+        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063'])
       : new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R026', 'R029',
         'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R054', 'R056', 'R058']);
+        'R054', 'R056', 'R058', 'R061', 'R062', 'R063']);
 
   // R001 single-pin nets.
   for (const net of model.nets) {
@@ -1075,6 +1108,74 @@ export function lintModel(model, options = {}) {
         { designator: comp.designator, pin: pin.number, pinName: pin.name || '—', state: floating ? 'floating' : 'no-resistor' },
         [pinEvidence(comp, pin)], { designators: [comp.designator], uids: [comp.uid], nets: pin.net ? [pin.net] : [] },
         { _subjects: [`pin:${comp.uid}:${pin.number}`] }));
+    }
+  }
+
+  // R061 USB-C CC1/CC2 tied together; R062 Rd / R063 Rp value out of specification (receptacle only).
+  for (const comp of model.components) {
+    if (comp.dnp === true) continue;
+    const cc1 = pinByName(comp, /^CC1$/);
+    const cc2 = pinByName(comp, /^CC2$/);
+    if (!cc1 || !cc2 || !isCcReceptacle(comp, cc1, cc2)) continue;
+    if (cc1.net && cc1.net === cc2.net) {
+      push(mkFinding('R061', 'P1', 'high', 'interface',
+        { designator: comp.designator, net: cc1.net },
+        [pinEvidence(comp, cc1), pinEvidence(comp, cc2)], { designators: [comp.designator], uids: [comp.uid], nets: [cc1.net] },
+        { _subjects: [`net:${cc1.net}`] }));
+      continue; // 并网时单脚阻值无从判定。
+    }
+    for (const pin of [cc1, cc2]) {
+      // 网络上有控制器 CC 脚时，外接电阻取值以其手册为准，不判。
+      if (!pin.net || model.components.some(c => c.uid !== comp.uid && isCcControllerOn(c, pin.net))) continue;
+      const up = [];
+      const down = [];
+      for (const c of findComponentsTouching(model, pin.net)) {
+        if (c.dnp === true || !['resistor', 'resistor_array'].includes(c.category)) continue;
+        // 排阻：引脚对应关系未知，任一电源/地脚都算，阻值不判。
+        const other = c.pins.length === 2 ? otherPinNet(c, pin.net)
+          : c.pins.map(p => p.net).find(n => n && (isGroundNetName(n) || isPowerNetName(n)));
+        if (!other) continue;
+        const r = { comp: c, net: other, ohms: c.pins.length === 2 ? parseCcOhms(c.rawValue) : null };
+        if (isGroundNetName(other)) down.push(r);
+        else if (isPowerNetName(other)) up.push(r);
+      }
+      const resistors = [...up, ...down];
+      if (!resistors.length) continue; // 缺电阻由 R048 负责。
+      const ask = (question, why) => openQuestions.push({
+        question: `${comp.designator} 的 ${pin.name}（网络 ${pin.net}）：${question}`,
+        related: [comp.designator, ...resistors.map(r => r.comp.designator)],
+        why,
+      });
+      if (up.length && down.length) {
+        ask('同时有上拉和下拉电阻，是否为分立实现的双角色端口？', '上拉和下拉并存时无法从网表判断端口角色。');
+        continue;
+      }
+      if (resistors.some(r => r.ohms == null)) {
+        ask(`终端电阻 ${resistors.map(r => `${r.comp.designator}=${r.comp.rawValue || '空'}`).join('、')} 的阻值认不出来，实际是多少？`,
+          '阻值缺失、写法无法识别或为排阻时不判定。');
+        continue;
+      }
+      const ohms = resistors.some(r => r.ohms === 0) ? 0 : 1 / resistors.reduce((sum, r) => sum + 1 / r.ohms, 0);
+      const params = {
+        designator: comp.designator, pin: pin.number, pinName: pin.name,
+        resistors: resistors.map(r => r.comp.designator).join(', '),
+        ohms: ohms >= 1000 ? `${+(ohms / 1000).toFixed(2)}kΩ` : `${+ohms.toFixed(2)}Ω`,
+      };
+      const found = (ruleId, extra = {}) => push(mkFinding(ruleId, 'P1', 'medium', 'interface', { ...params, ...extra },
+        [pinEvidence(comp, pin), ...resistors.map(r => ({ kind: 'component', uid: r.comp.uid, designator: r.comp.designator, property: 'Value', value: r.comp.rawValue }))],
+        { designators: [comp.designator], uids: [comp.uid], nets: [pin.net] }, { _subjects: [`pin:${comp.uid}:${pin.number}`] }));
+      if (down.length) {
+        // 表 4-16：读取供电电流档位的 Sink 要求 5.1 kΩ ±10%，否则 ±20%。
+        if (!withinTolerance(ohms, 5100, 0.2)) found('R062');
+        else if (!withinTolerance(ohms, 5100, 0.1)) ask(`下拉为 ${params.ohms}，偏离 5.1kΩ 超过 10%。本端口需要识别供电方的电流档位吗？`, '规范只允许不识别电流档位的 Sink 用 ±20%。');
+        continue;
+      }
+      const rails = [...new Set(up.map(r => r.net))];
+      const volts = rails.length === 1 ? ccRailVoltage(rails[0]) : null;
+      const table = volts == null ? null : CC_RP_OHMS.find(t => volts >= t.min && volts <= t.max);
+      if (volts > 5.5) found('R063', { rail: rails[0] });
+      else if (!table) ask(`上拉到 ${rails.join('、')}，该电源电压是多少？`, 'Rp 的取值取决于上拉电压，规范只给了 5 V 和 3.3 V 的标称值。');
+      else if (!table.values.some(([nominal, tolerance]) => withinTolerance(ohms, nominal, tolerance))) found('R063', { rail: rails[0] });
     }
   }
 

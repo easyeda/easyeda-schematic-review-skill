@@ -1,6 +1,6 @@
 # 规则目录（v1.0）
 
-> 这里是**确定性规则引擎**实现的 55 条规则（`R001~R060`，剔除废弃/预留号 R021/R022/R024/R057/R059）。
+> 这里是**确定性规则引擎**实现的 58 条规则（`R001~R063`，剔除废弃/预留号 R021/R022/R024/R057/R059）。
 > 完整的 AI/人工审查面见 `references/review-checklist.md`（约 280 项，含电源树、保护、时序、
 > 模拟、接口、安规、可制造性等）。规则只是清单中可自动化的子集。
 
@@ -64,6 +64,9 @@
 | R056 | LED 限流估算超出 0.5–20mA | P3 | standard | led + 电阻 + 电源域 |
 | R058 | 晶振节点引到连接器/排针 | P3 | standard | crystal + net |
 | R060 | 连接器引脚使用无语义自动网络名 | P3 | strict | component + pin × N |
+| R061 | USB-C CC1/CC2 接在同一网络 | P1 | standard | pin × 2 + net |
+| R062 | USB-C CC 下拉（Rd）阻值不合规范 | P1 | standard | pin + 电阻 |
+| R063 | USB-C CC 上拉（Rp）阻值不合规范 | P1 | standard | pin + 电阻 + 电源域 |
 
 预留号：R021（废弃）、R022/R024（预留）、R057（LDO 最小输出电容，需器件库支持，v1.1）、
 R059（SWD 排针线序，无统一标准，实现为 open question 而非编号规则）。
@@ -234,6 +237,13 @@ R059（SWD 排针线序，无统一标准，实现为 open question 而非编号
 - 器件同时存在 CC1 与 CC2 引脚（USB-C 特征）时逐一检查：悬空或无 Rp（到电源）/Rd（到地）电阻 → P1/medium。
 - 仅 USB2.0 设备也必须有 Rd，否则主机不供电；CC 引脚经电阻到电源/地即豁免。
 - 引脚名不是 CC1/CC2 的 Type-C 符号（如 `CC1/CC2` 复合名）按分段匹配。
+
+### R061 ~ R063
+- 只在 Type-C 母座上判定（不是 ic/regulator，或 CC 引脚号为 A5/B5）。依据 USB Type-C R1.2 §4.5.1.2.1、表 4-15、表 4-16（R2.x 未核对）。
+- R061：CC1 与 CC2 在同一网络 → P1/high。
+- R062：Rd 超出 5.1kΩ ±20% → P1；偏差 10%~20% 列 open question。
+- R063：Rp 与上拉电压不匹配（5V：56k/22k/10k；3.3V：36k/12k/4.7k），或上拉高于 5.5V → P1。
+- 阻值认不出、排阻、电源电压未知、同时上下拉 → open question；网络上有控制器 CC 脚时不判。
 
 ### R049
 - MCU 内核稳压脚 `VCL/VCAP/VCORE/VDDCORE/VREG`（瑞萨 RA 系列 VCL 等）：无对地储能电容，或电容网络同时引到连接器 → P1/medium。

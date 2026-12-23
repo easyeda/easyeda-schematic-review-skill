@@ -1716,3 +1716,47 @@ test('packets hand BOM/TST/SEN/NET/SI domains to the AI and add a consistency pa
   assert.ok(mcu && !mcu.checklist.domains.includes('C-ANA'), 'digital IC must not get C-ANA');
   assert.ok(mcu.checklist.domains.includes('C-SI'));
 });
+
+const ccPort = (cc1, cc2) => comp('usb', 'J1', {}, [['A5', 'CC1', cc1], ['B5', 'CC2', cc2], ['A9', 'VBUS', '+5V']]);
+const ccRes = (designator, value, a, b, extra = {}) => comp(designator, designator, { Value: value, ...extra }, [['1', '1', a], ['2', '2', b]]);
+const ccSink = (v1, v2 = v1) => ({ usb: ccPort('CC1', 'CC2'), r1: ccRes('R1', v1, 'CC1', 'GND'), r2: ccRes('R2', v2, 'CC2', 'GND') });
+const ccSource = (value, rail) => ({ usb: ccPort('CC1', 'CC2'), r1: ccRes('R1', value, 'CC1', rail), r2: ccRes('R2', value, 'CC2', rail) });
+function ccJudge(components) {
+  const lint = lintModel(buildModel(netlist({ v: comp('v', 'U9', {}, [['1', 'VBUS', '+5V']]), ...components })), { mode: 'standard' });
+  return {
+    rules: lint.findings.filter(f => /^R06[123]$/.test(f.ruleId)).map(f => f.ruleId),
+    asked: lint.openQuestions.filter(q => /CC[12]/.test(q.question)).length,
+  };
+}
+
+test('R061 reports CC1 and CC2 on one net', () => {
+  assert.deepEqual(ccJudge({ usb: ccPort('CC', 'CC'), r1: ccRes('R1', '5.1k', 'CC', 'GND') }).rules, ['R061']);
+});
+
+test('R062 judges the Rd value on a USB-C receptacle', () => {
+  for (const value of ['5.1k', '5K1', '5100', '5.1kΩ ±1%', '4.7k', '5.6k']) assert.deepEqual(ccJudge(ccSink(value)), { rules: [], asked: 0 }, value);
+  for (const value of ['56k', '10k', '0R']) assert.deepEqual(ccJudge(ccSink('5.1k', value)).rules, ['R062'], value);
+  assert.deepEqual(ccJudge(ccSink('5.1k', '4.3k')), { rules: [], asked: 1 });
+  assert.deepEqual(ccJudge(ccSink('5.1k', '0603')), { rules: [], asked: 1 });
+  // Parallel pull-downs are judged together; a resistor that is not fitted does not count.
+  assert.deepEqual(ccJudge({ ...ccSink('5.1k'), r3: ccRes('R3', '5.1k', 'CC1', 'GND') }).rules, ['R062']);
+  assert.deepEqual(ccJudge({ ...ccSink('5.1k'), r3: ccRes('R3', '56k', 'CC1', 'GND', { DNP: 'yes' }) }).rules, []);
+});
+
+test('R063 judges the Rp value against the rail it pulls up to', () => {
+  for (const [value, rail] of [['56k', '+5V'], ['22k', '+5V'], ['36k', '+3V3'], ['4.7k', '3V3'], ['56k', 'VBUS']]) {
+    assert.deepEqual(ccJudge(ccSource(value, rail)), { rules: [], asked: 0 }, `${value} ${rail}`);
+  }
+  for (const [value, rail] of [['5.1k', '+5V'], ['56k', '+3V3'], ['56k', '+12V']]) {
+    assert.deepEqual(ccJudge(ccSource(value, rail)).rules, ['R063', 'R063'], `${value} ${rail}`);
+  }
+  assert.deepEqual(ccJudge(ccSource('56k', 'VCC')), { rules: [], asked: 2 });
+});
+
+test('R061-R063 leave dual-role ports and controller-terminated nets alone', () => {
+  assert.deepEqual(ccJudge({ ...ccSink('5.1k'), up: ccRes('R3', '56k', 'CC1', '+5V') }), { rules: [], asked: 1 });
+  const pd = comp('pd', 'U1', {}, [['10', 'CC1', 'CC1'], ['11', 'CC2', 'CC2']]);
+  assert.deepEqual(ccJudge({ ...ccSink('56k'), pd }).rules, []);
+  // The controller's own CC pins are not judged as a receptacle.
+  assert.deepEqual(ccJudge({ pd: comp('pd', 'U1', {}, [['10', 'CC1', 'CC'], ['11', 'CC2', 'CC']]) }).rules, []);
+});

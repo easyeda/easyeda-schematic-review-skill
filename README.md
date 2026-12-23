@@ -22,7 +22,7 @@ Agent Skills-compatible tools.
 
 | Capability | Description |
 | --- | --- |
-| Deterministic rules | 55 built-in checks (R001–R060) for connectivity, power/ground, interfaces, component parameters, BOM consistency, polarity, and more |
+| Deterministic rules | 58 built-in checks (R001–R063) for connectivity, power/ground, interfaces, component parameters, BOM consistency, polarity, and more |
 | AI review | Claude reviews prioritized packets of the netlist for topology- and intent-level issues that rules cannot cover |
 | Evidence-based findings | Every finding must cite a component UID, pin, net, property, DRC item, or BOM row; unsupported claims are rejected or downgraded to open questions |
 | Annotated screenshots | P0/P1 findings get a cropped schematic screenshot with a red highlight box |
@@ -293,7 +293,7 @@ The HTML report contains:
 EasyEDA (live)  ──┐
                   ├─→ collect → parse → model.json
 design.enet ──────┘                 │
-                                    ├─→ lint (R001–R060) → lint.json
+                                    ├─→ lint (R001–R063) → lint.json
                                     ├─→ packets (power / IC / interface / passives)
                                     ├─→ AI review, one packet at a time
                                     ├─→ merge: schema + evidence validation, dedupe, sort
@@ -310,7 +310,7 @@ design.enet ──────┘                 │
 
 ### Rules at a glance
 
-The deterministic engine covers 55 rules, including:
+The deterministic engine covers 58 rules, including:
 
 | Area | Examples |
 | --- | --- |
@@ -418,7 +418,7 @@ node --test tests/rules.test.mjs
 
 | 能力 | 说明 |
 | --- | --- |
-| 确定性规则 | 内置 55 条检查（R001–R060），覆盖连接性、电源/地、接口、器件参数、BOM 一致性、极性等 |
+| 确定性规则 | 内置 58 条检查（R001–R063），覆盖连接性、电源/地、接口、器件参数、BOM 一致性、极性等 |
 | AI 审查 | Claude 按“审查包”逐个检查网表，发现规则难以覆盖的拓扑级、意图级问题 |
 | 证据驱动 | 每条结论必须引用位号 UID、引脚、网络、属性、DRC 项或 BOM 行；无证据的结论会被拒绝或降级为待确认问题 |
 | 异常位置截图 | P0/P1 问题自动附上裁剪后的原理图截图，并用红框标出相关器件 |
@@ -680,7 +680,7 @@ HTML 报告包含：
 EasyEDA 实时取数 ──┐
                     ├─→ collect → parse → model.json
 design.enet ────────┘                     │
-                                          ├─→ lint（R001–R060）→ lint.json
+                                          ├─→ lint（R001–R063）→ lint.json
                                           ├─→ packets（电源 / IC / 接口 / 无源件）
                                           ├─→ AI 逐包审查
                                           ├─→ merge：校验证据、去重、排序
@@ -694,7 +694,7 @@ design.enet ────────┘                     │
 
 ### 规则概览
 
-确定性规则引擎共 55 条，主要包括：
+确定性规则引擎共 58 条，主要包括：
 
 | 方向 | 示例 |
 | --- | --- |
