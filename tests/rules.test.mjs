@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { buildModel } from '../scripts/parse-netlist.mjs';
-import { lintModel } from '../scripts/lint.mjs';
+import { lintModel, parseRailVoltage } from '../scripts/lint.mjs';
 import { classifyNet, classifyPinName, classifyComponent, dnpInfo } from '../scripts/lib/classify-components.mjs';
 import { mergeFindings } from '../scripts/merge-findings.mjs';
 import { buildPackets } from '../scripts/build-packets.mjs';
@@ -731,6 +731,32 @@ test('R056 estimates LED current from rail and resistor, ignoring package codes'
     r: comp('r', 'R4', { Value: '330R' }, [['1', '1', 'N1'], ['2', '2', 'GND']]),
   }));
   assert.ok(!lintModel(ok, { mode: 'standard' }).findings.some(x => x.ruleId === 'R056'));
+});
+
+test('parseRailVoltage reads prefixed and suffixed rail names', () => {
+  const cases = {
+    '3V3': 3.3, '+3V3': 3.3, VCC_3V3: 3.3, VCC3V3: 3.3, VDD_1V8: 1.8, '+5V': 5, '5V0': 5, VDD_5V: 5,
+    '+3.3V': 3.3, '12VIN': 12, VBUS: 5,
+  };
+  for (const [name, volts] of Object.entries(cases)) assert.equal(parseRailVoltage(name), volts, name);
+  for (const name of ['VCC', 'GND', '', null, 'CH1VOUT', 'NET1']) assert.equal(parseRailVoltage(name), null, String(name));
+});
+
+test('R056 reads +3V3 as 3.3 V and takes a GPIO LED voltage from supply pins only', () => {
+  const r056 = components => lintModel(buildModel(netlist(components)), { mode: 'standard' }).findings.filter(f => f.ruleId === 'R056');
+  const direct = (rail, value) => ({
+    led: comp('led', 'LED1', { Category: 'led' }, [['1', 'A', rail], ['2', 'K', 'N1']]),
+    r: comp('r', 'R4', { Value: value }, [['1', '1', 'N1'], ['2', '2', 'GND']]),
+  });
+  // 2.7 kΩ: in range at 3.3 V, below 0.5 mA if the rail were read as 3 V.
+  assert.equal(r056(direct('+3V3', '2.7K')).length, 0);
+  assert.equal(r056(direct('VCC_3V3', '4.7K')).length, 1);
+  const gpio = value => ({
+    ...direct('IO_LED', value),
+    mcu: comp('u1', 'U1', { Category: 'ic' }, [['1', 'PA0', 'VIN_12V_SENSE'], ['2', 'VDD', '+3V3'], ['3', 'PA1', 'IO_LED'], ['4', 'VSS', 'GND']]),
+  });
+  assert.equal(r056(gpio('330')).length, 0);
+  assert.equal(r056(gpio('10K')).length, 1);
 });
 
 test('R058 reports crystal nets routed to headers', () => {

@@ -157,13 +157,25 @@ function isPowerJumper(comp) {
   return comp.pins.every(p => p.net && isPowerNetName(p.net) && !isGroundNetName(p.net));
 }
 
-/** 从网络名解析电压：+5V→5、3V3→3.3、12V→12；VCC 等无语义名返回 null。 */
-function parseRailVoltage(name) {
+/** 给器件供电的引脚（不含地与基准输入）。 */
+function isSupplyPin(pin) {
+  const cls = classifyPinName(pin.name, pin.pinType);
+  return cls.isPower && !cls.isGround && cls.kind !== 'reference';
+}
+
+/**
+ * 从网络名解析电压：+5V→5、3V3/+3V3→3.3、VCC_3V3→3.3、VDD_1V8→1.8、5V0→5、12VIN→12、VBUS→5。
+ * V 后无数字且两侧都是字母（CH1VOUT）不算电压；VCC 等无语义名返回 null。
+ */
+export function parseRailVoltage(name) {
   const s = String(name ?? '').trim();
-  let m = s.match(/^(\d+)V(\d+)$/i);
-  if (m) return parseFloat(`${m[1]}.${m[2]}`);
-  m = s.match(/^[+]?(\d+(?:\.\d+)?)V/i);
-  if (m) return parseFloat(m[1]);
+  if (/^VBUS/i.test(s)) return 5;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)V(\d*)/gi)) {
+    const before = s[m.index - 1] ?? '';
+    const after = s[m.index + m[0].length] ?? '';
+    if (!m[2] && /[A-Za-z]/.test(before) && /[A-Za-z]/.test(after)) continue;
+    return Number(m[2] && !m[1].includes('.') ? `${m[1]}.${m[2]}` : m[1]);
+  }
   return null;
 }
 
@@ -1262,8 +1274,9 @@ export function lintModel(model, options = {}) {
         if (isGroundNetName(n)) continue;
         for (const c of findComponentsTouching(model, n)) {
           if (!['ic', 'regulator'].includes(c.category) || c.uid === comp.uid) continue;
-          const volts = c.pins.map(p => p.net).filter(Boolean)
-            .map(pn => parseRailVoltage(pn)).filter(x => x != null);
+          // 只看驱动芯片的供电脚：VIN_12V_SENSE 这类信号网络名里也带电压。
+          const volts = c.pins.filter(p => p.net && isSupplyPin(p))
+            .map(p => parseRailVoltage(p.net)).filter(x => x != null);
           if (volts.length) { v = volts[0]; railNet = n; break; }
         }
         if (v != null) break;
