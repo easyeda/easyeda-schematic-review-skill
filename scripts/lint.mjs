@@ -191,6 +191,31 @@ function isZeroOhmValue(value) {
   return /^(0+(\.0+)?|0R0+)(R|Ω|OHM)?$/.test(v);
 }
 
+/** Type-C 母座（而不是同样把引脚命名为 CC1/CC2 的控制器芯片）。 */
+function isCcReceptacle(comp, cc1, cc2) {
+  return !['ic', 'regulator'].includes(comp.category) ||
+    (/^A5$/i.test(cc1.number) && /^B5$/i.test(cc2.number));
+}
+
+/** 带 CC 脚的控制器（通常内置 Rp/Rd）挂在该网络上。 */
+function isCcControllerOn(comp, netName) {
+  return comp.dnp !== true && !['resistor', 'resistor_array', 'diode', 'tvs', 'capacitor', 'testpoint'].includes(comp.category) &&
+    comp.pins.some(p => p.net === netName && pinNameSegments(p.name).some(s => /(^|_)CC_?[12]$/i.test(s)));
+}
+
+/** CC 网络经 0Ω 电阻能到达的网络（含自身）。 */
+function ccLinkedNets(model, netName) {
+  const nets = new Set([netName]);
+  for (const net of nets) {
+    for (const c of findComponentsTouching(model, net)) {
+      if (c.category !== 'resistor' || c.dnp === true || !isZeroOhmValue(c.rawValue)) continue;
+      const other = otherPinNet(c, net);
+      if (other && !isPowerNetName(other) && !isGroundNetName(other)) nets.add(other);
+    }
+  }
+  return [...nets];
+}
+
 /** NC 候选引脚名：整词 NC/DNC/NO_CONNECT/RESERVED，或 `_NC`/`(NC)`/数字后缀（PRD §6.5 R002 边界）。 */
 function isNcPinName(name) {
   const n = String(name || '').trim().toUpperCase().replace(/[()]/g, '_').replace(/_+$/, '');
@@ -1065,12 +1090,22 @@ export function lintModel(model, options = {}) {
     if (comp.dnp === true) continue;
     const cc1 = pinByName(comp, /^CC1$/);
     const cc2 = pinByName(comp, /^CC2$/);
-    if (!cc1 || !cc2) continue;
+    // 只在母座上判定；控制器芯片的 CC 脚自带终端电阻。
+    if (!cc1 || !cc2 || !isCcReceptacle(comp, cc1, cc2)) continue;
     for (const pin of [cc1, cc2]) {
       const floating = !pin.net;
-      const hasRp = !floating && findResistorToPower(model, pin.net);
-      const hasRd = !floating && findResistorToGround(model, pin.net);
-      if (!floating && (hasRp || hasRd)) continue;
+      const nets = floating ? [] : ccLinkedNets(model, pin.net);
+      if (nets.some(n => findResistorToPower(model, n) || findResistorToGround(model, n))) continue;
+      const controllers = model.components.filter(c => c.uid !== comp.uid && nets.some(n => isCcControllerOn(c, n)));
+      if (controllers.length) {
+        const names = controllers.map(c => c.designator);
+        openQuestions.push({
+          question: `${comp.designator} 的 ${pin.name}（网络 ${pin.net}）接到 ${names.join('、')} 的 CC 脚，Rp/Rd 是否由该芯片提供？`,
+          related: [comp.designator, ...names],
+          why: '带 CC 脚的控制器通常内置终端电阻，需按其手册确认。',
+        });
+        continue;
+      }
       push(mkFinding('R048', 'P1', 'medium', 'interface',
         { designator: comp.designator, pin: pin.number, pinName: pin.name || '—', state: floating ? 'floating' : 'no-resistor' },
         [pinEvidence(comp, pin)], { designators: [comp.designator], uids: [comp.uid], nets: pin.net ? [pin.net] : [] },

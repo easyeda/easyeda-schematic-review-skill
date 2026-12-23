@@ -641,6 +641,26 @@ test('R048 reports floating USB-C CC pins and accepts Rd pulldowns', () => {
   assert.equal(lint2.findings.filter(f => f.ruleId === 'R048').length, 0);
 });
 
+test('R048 is judged on the receptacle, not on a controller that has CC pins', () => {
+  const usb = comp('usb', 'USB1', {}, [['A5', 'CC1', 'CC1'], ['B5', 'CC2', 'CC2'], ['A9', 'VBUS', '+5V']]);
+  const pd = (cc1, cc2) => comp('pd', 'U1', {}, [['10', 'CC1', cc1], ['11', 'CC2', cc2], ['1', 'VDD', '+3V3']]);
+  const run = components => {
+    const lint = lintModel(buildModel(netlist(components)), { mode: 'standard' });
+    return {
+      found: lint.findings.filter(f => f.ruleId === 'R048').map(f => f.location.designators[0]),
+      asked: lint.openQuestions.filter(q => /CC[12]/.test(q.question)).length,
+    };
+  };
+  assert.deepEqual(run({ usb, pd: pd('CC1', 'CC2') }), { found: [], asked: 2 });
+  const link = (uid, a, b) => comp(uid, uid, { Value: '0R' }, [['1', '1', a], ['2', '2', b]]);
+  assert.deepEqual(run({ usb, pd: pd('PD1', 'PD2'), r1: link('R1', 'CC1', 'PD1'), r2: link('R2', 'CC2', 'PD2') }), { found: [], asked: 2 });
+  // A supply pin called VCC is not a CC pin, and a receptacle numbered A5/B5 counts whatever its designator.
+  const other = comp('o', 'U3', {}, [['1', 'VCC', 'CC1']]);
+  assert.deepEqual(run({ usb, other }).found, ['USB1', 'USB1']);
+  const asU = comp('j', 'U5', {}, [['A5', 'CC1', 'CC1'], ['B5', 'CC2', 'CC2']]);
+  assert.deepEqual(run({ asU }).found, ['U5', 'U5']);
+});
+
 test('R049 reports core-regulator pins without a local cap or routed to a connector', () => {
   const model = buildModel(netlist({
     u: comp('u', 'U5', {}, [['1', 'VCL', 'VCL'], ['2', 'VCC', '3V3']]),
